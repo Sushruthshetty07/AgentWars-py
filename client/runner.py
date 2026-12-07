@@ -133,6 +133,7 @@ async def _run_loop(
     retried_turn: int | None = None
     backoff = 0.5
     session_done = False
+    fatal_error = False
 
     try:
         while not stop_event.is_set() and not session_done:
@@ -207,7 +208,6 @@ async def _run_loop(
                             if active_board is None:
                                 continue
                             state = _parse_turn(msg, active_board)
-                            viewer.on_turn(state)
                             action = await _maybe_await(
                                 on_turn(state, active_match_state, tournament_state)
                             )
@@ -215,6 +215,8 @@ async def _run_loop(
                                 raise TypeError(
                                     f"on_turn must return an Action (use move(...) or place_bomb(...)), got {type(action).__name__}"
                                 )
+                            action_label = f"MOVE {action.dir}" if action.kind == "MOVE" else f"BOMB cd={action.cd}"
+                            viewer.on_turn(state, action_label)
                             await ws.send(json.dumps(action.to_wire(state.t)))
 
                         elif op == "err":
@@ -231,6 +233,7 @@ async def _run_loop(
                                 "PRACTICE_BUDGET_EXCEEDED",
                             }:
                                 print(f"[client] Fatal server error ({code}), exiting.")
+                                fatal_error = True
                                 session_done = True
                                 break
                             if code in {
@@ -288,6 +291,7 @@ async def _run_loop(
                                 end_info.winner,
                                 end_info.reason,
                                 end_info.t,
+                                you=end_info.you,
                                 final_board=end_info.final_board,
                             )
                             print(
@@ -338,7 +342,7 @@ async def _run_loop(
                             summary = (
                                 f"Tournament done: played={played} W={wins} D={draws} L={losses} pts={points}"
                             )
-                            viewer.log_event(summary)
+                            viewer.log_event(summary, "lobby_done")
                             print(f"[lobby] {summary}")
                             session_done = True
                             break
@@ -357,6 +361,12 @@ async def _run_loop(
                     pass
                 backoff = min(backoff * 2.0, 5.0)
     finally:
+        if session_done and not fatal_error and bound_port is not None and not stop_event.is_set():
+            print(f"[viewer] View match replay at http://127.0.0.1:{bound_port}/ (press Ctrl+C to exit)")
+            try:
+                await stop_event.wait()
+            except asyncio.CancelledError:
+                pass
         for sig in (signal.SIGINT, signal.SIGTERM):
             try:
                 loop.remove_signal_handler(sig)

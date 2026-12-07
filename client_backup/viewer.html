@@ -1,0 +1,1061 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AgentWars — Isolation Arena</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      color-scheme: light;
+      --bg-page: #F4EFE6;
+      --bg-panel: #EDE5D7;
+      --arena-floor: #E4D4B9;
+      --arena-floor-alt: #DCC8A6;
+      --arena-grid: #C3AD8C;
+      --arena-border: #665542;
+      --obstacle: #918576;
+      --obstacle-shadow: #554D42;
+      --fog: #A59D90;
+      --text-primary: #292724;
+      --text-secondary: #796C5C;
+      --agent-a: #244C96;
+      --agent-a-highlight: #4675C5;
+      --agent-a-trail: #A8BAD8;
+      --agent-b: #A53D2D;
+      --agent-b-highlight: #D2674C;
+      --agent-b-trail: #DDB2A0;
+      --collision: #756D61;
+      --bomb-pickup: #D9A326;
+      --bomb-armed: #3D3425;
+      --blast-warning: #E8A04B;
+      --explosion-core: #FFF0B5;
+      --explosion-edge: #D65B24;
+      --elimination: #76271F;
+
+      --font-display: "Barlow Condensed", "Arial Narrow", ui-sans-serif, system-ui, sans-serif;
+      --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, sans-serif;
+      --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      min-block-size: 100dvb;
+      padding: clamp(16px, 2.5vw, 28px);
+      background: var(--bg-page);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      display: grid;
+      place-items: start center;
+    }
+
+    .app {
+      inline-size: 100%;
+      max-inline-size: min(860px, 100%);
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 20px;
+      align-items: start;
+    }
+
+    /* Arena Column */
+    .arena-card {
+      background: var(--bg-page);
+      border: 1px solid var(--arena-grid);
+      border-radius: 4px;
+      padding: 20px 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .champ-header {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 16px;
+    }
+
+    .champ-kicker {
+      font-family: var(--font-sans);
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: var(--text-secondary);
+      margin-block-end: 2px;
+    }
+
+    .champ-title {
+      margin: 0;
+      font-family: var(--font-display);
+      font-size: 32px;
+      font-weight: 700;
+      line-height: 1;
+      letter-spacing: 0.02em;
+      text-transform: uppercase;
+      color: var(--text-primary);
+    }
+
+    .turn-box {
+      background: var(--bg-panel);
+      border: 1px solid var(--arena-grid);
+      border-radius: 4px;
+      padding: 6px 14px;
+      text-align: center;
+      min-inline-size: 72px;
+    }
+
+    .turn-box-label {
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--text-secondary);
+    }
+
+    .turn-box-num {
+      font-family: var(--font-display);
+      font-size: 28px;
+      font-weight: 700;
+      line-height: 1.05;
+      font-variant-numeric: tabular-nums;
+      color: var(--text-primary);
+    }
+
+    .matchup-bar {
+      display: grid;
+      grid-template-columns: 1fr auto 1fr;
+      align-items: center;
+      gap: 12px;
+      padding-block: 6px;
+      border-top: 1px solid var(--arena-grid);
+      border-bottom: 1px solid var(--arena-grid);
+    }
+
+    .agent-pill {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .agent-pill.right {
+      justify-content: flex-end;
+      text-align: end;
+    }
+
+    .agent-badge {
+      inline-size: 32px;
+      block-size: 32px;
+      border-radius: 4px;
+      display: grid;
+      place-items: center;
+      font-family: var(--font-display);
+      font-size: 20px;
+      font-weight: 700;
+      color: var(--bg-page);
+      flex-shrink: 0;
+    }
+
+    .agent-badge.a { background: var(--agent-a); }
+    .agent-badge.b { background: var(--agent-b); }
+
+    .agent-name {
+      font-family: var(--font-display);
+      font-size: 17px;
+      font-weight: 600;
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+      line-height: 1.1;
+    }
+
+    .agent-name.a { color: var(--agent-a); }
+    .agent-name.b { color: var(--agent-b); }
+
+    .agent-status {
+      font-size: 12px;
+      color: var(--text-secondary);
+    }
+
+    .vs-label {
+      font-family: var(--font-display);
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      color: var(--text-secondary);
+    }
+
+    /* Continuous Stone-Paved Arena */
+    .board-frame {
+      display: flex;
+      justify-content: center;
+    }
+
+    .arena-board {
+      inline-size: 100%;
+      aspect-ratio: 1 / 1;
+      display: grid;
+      grid-template-columns: repeat(9, minmax(0, 1fr));
+      grid-template-rows: repeat(9, minmax(0, 1fr));
+      border: 4px solid var(--arena-border);
+      background: var(--arena-grid);
+      user-select: none;
+      box-shadow: 0 2px 0 var(--obstacle-shadow);
+    }
+
+    .cell {
+      inline-size: 100%;
+      block-size: 100%;
+      border-right: 1px solid var(--arena-grid);
+      border-bottom: 1px solid var(--arena-grid);
+      background: var(--arena-floor);
+      position: relative;
+      display: grid;
+      place-items: center;
+      background-image: linear-gradient(
+        135deg,
+        rgba(102, 85, 66, 0.03) 25%,
+        transparent 25%,
+        transparent 75%,
+        rgba(102, 85, 66, 0.03) 75%
+      );
+      background-size: 14px 14px;
+    }
+
+    .cell.alt {
+      background-color: var(--arena-floor-alt);
+    }
+
+    /* Weathered Fog outside 5x5 vision */
+    .cell.fog {
+      background-color: var(--fog);
+      background-image: repeating-linear-gradient(
+        0deg,
+        rgba(41, 39, 36, 0.04) 0px,
+        rgba(41, 39, 36, 0.04) 2px,
+        transparent 2px,
+        transparent 6px
+      );
+      border-color: rgba(102, 85, 66, 0.35);
+    }
+
+    /* Vision perimeter dashed outline */
+    .cell.v-top.vis-a    { box-shadow: inset 0 2.5px 0 0 var(--agent-a); }
+    .cell.v-bottom.vis-a { box-shadow: inset 0 -2.5px 0 0 var(--agent-a); }
+    .cell.v-left.vis-a   { box-shadow: inset 2.5px 0 0 0 var(--agent-a); }
+    .cell.v-right.vis-a  { box-shadow: inset -2.5px 0 0 0 var(--agent-a); }
+    .cell.v-top.vis-b    { box-shadow: inset 0 2.5px 0 0 var(--agent-b); }
+    .cell.v-bottom.vis-b { box-shadow: inset 0 -2.5px 0 0 var(--agent-b); }
+    .cell.v-left.vis-b   { box-shadow: inset 2.5px 0 0 0 var(--agent-b); }
+    .cell.v-right.vis-b  { box-shadow: inset -2.5px 0 0 0 var(--agent-b); }
+
+    /* Visited / Blocked Trail Tile (stone block with cross icon) */
+    .trail-block {
+      inline-size: 82%;
+      block-size: 82%;
+      background: #CFC2AA;
+      border: 1.5px solid var(--arena-border);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35);
+      display: grid;
+      place-items: center;
+      border-radius: 2px;
+      color: var(--obstacle-shadow);
+    }
+
+    /* Raised Masonry Obstacle */
+    .masonry {
+      inline-size: 82%;
+      block-size: 82%;
+      background: var(--obstacle);
+      border: 2px solid var(--obstacle-shadow);
+      box-shadow: inset 0 -4px 0 var(--obstacle-shadow), 0 2px 0 rgba(41, 39, 36, 0.25);
+      display: grid;
+      place-items: center;
+      border-radius: 2px;
+    }
+
+    .cell.fog .masonry {
+      opacity: 0.55;
+    }
+
+    /* Battle Tokens */
+    .token {
+      inline-size: 72%;
+      block-size: 72%;
+      border-radius: 50%;
+      border: 3px solid var(--bg-page);
+      display: grid;
+      place-items: center;
+      font-family: var(--font-display);
+      font-size: clamp(18px, 2.2vw, 24px);
+      font-weight: 700;
+      color: var(--bg-page);
+      box-shadow: 0 2px 4px rgba(41, 39, 36, 0.35);
+      transition: transform 140ms ease;
+    }
+
+    .token.a { background: var(--agent-a); }
+    .token.b { background: var(--agent-b); }
+
+    /* Bomb Pickup */
+    .pickup-box {
+      inline-size: 84%;
+      block-size: 84%;
+      background: var(--bomb-pickup);
+      border: 2px solid var(--bomb-armed);
+      border-radius: 3px;
+      display: grid;
+      place-items: center;
+      box-shadow: 0 2px 0 var(--arena-border);
+    }
+
+    /* Armed Bomb & Blast Warning */
+    .cell.blast-warn {
+      background-color: rgba(232, 160, 75, 0.32);
+      outline: 2px dashed var(--explosion-edge);
+      outline-offset: -3px;
+    }
+
+    .armed-bomb {
+      inline-size: 76%;
+      block-size: 76%;
+      border-radius: 50%;
+      background: var(--bomb-armed);
+      border: 2.5px solid var(--blast-warning);
+      color: var(--explosion-core);
+      display: grid;
+      place-items: center;
+      font-family: var(--font-display);
+      font-size: 20px;
+      font-weight: 700;
+    }
+
+    /* Timeline Controls */
+    .controls {
+      display: grid;
+      grid-template-columns: auto 1fr auto auto auto auto auto;
+      align-items: center;
+      gap: 8px;
+      padding-block-start: 4px;
+    }
+
+    .spectate-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding: 6px 10px;
+      background: var(--bg-panel);
+      border: 1px solid var(--arena-grid);
+      border-radius: 3px;
+    }
+
+    .spectate-label {
+      font-size: 10.5px;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--text-secondary);
+    }
+
+    .speed-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      flex-wrap: wrap;
+    }
+
+    button.chip {
+      padding: 4px 8px;
+      font-size: 11px;
+    }
+
+    button.chip[aria-pressed="true"] {
+      background: var(--agent-a);
+      border-color: var(--agent-a);
+      color: var(--bg-page);
+    }
+
+    button {
+      background: var(--bg-panel);
+      color: var(--text-primary);
+      border: 1px solid var(--arena-border);
+      border-radius: 3px;
+      padding: 6px 12px;
+      font-family: var(--font-sans);
+      font-size: 12px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      cursor: pointer;
+    }
+
+    button:hover:not(:disabled) { background: var(--arena-floor); }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    button.active { background: var(--arena-border); color: var(--bg-page); }
+    input[type="range"] { inline-size: 100%; accent-color: var(--arena-border); cursor: pointer; }
+
+    .turn-readout {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      font-size: 12px;
+      color: var(--text-secondary);
+      white-space: nowrap;
+      min-inline-size: 74px;
+      text-align: end;
+    }
+
+    .legend {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 10px 18px;
+      padding: 8px 12px;
+      background: var(--bg-panel);
+      border: 1px solid var(--arena-grid);
+      border-radius: 3px;
+      font-size: 11.5px;
+      font-weight: 500;
+      color: var(--text-primary);
+    }
+
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .lg-dot {
+      inline-size: 14px;
+      block-size: 14px;
+      border-radius: 50%;
+      border: 2px solid var(--bg-page);
+      box-shadow: 0 0 0 1px var(--arena-border);
+      flex-shrink: 0;
+    }
+
+    .lg-box {
+      inline-size: 15px;
+      block-size: 15px;
+      border-radius: 2px;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+    }
+
+    /* Right Telemetry Panel */
+    .side-panel {
+      background: var(--bg-panel);
+      border: 1px solid var(--arena-grid);
+      border-radius: 4px;
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      min-inline-size: 0;
+    }
+
+    .announcement {
+      background: var(--bg-page);
+      border: 2px solid var(--arena-border);
+      border-radius: 3px;
+      padding: 12px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .announcement.win { border-color: var(--agent-a); }
+    .announcement.loss { border-color: var(--elimination); }
+    .announcement.draw { border-color: var(--bomb-pickup); }
+
+    .ann-title {
+      font-family: var(--font-display);
+      font-size: 22px;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+      line-height: 1.1;
+    }
+
+    .ann-sub {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-secondary);
+      margin-block-start: 2px;
+    }
+
+    .mode-tag {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      padding: 4px 8px;
+      border-radius: 3px;
+      background: var(--arena-floor);
+      border: 1px solid var(--arena-grid);
+      color: var(--text-primary);
+    }
+
+    .telemetry-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    .stat-box {
+      background: var(--bg-page);
+      border: 1px solid var(--arena-grid);
+      border-radius: 3px;
+      padding: 9px 11px;
+      min-inline-size: 0;
+    }
+
+    .stat-label {
+      font-size: 10px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--text-secondary);
+      margin-block-end: 3px;
+    }
+
+    .stat-val {
+      font-family: var(--font-mono);
+      font-size: 13px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      color: var(--text-primary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .events-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .events {
+      block-size: 270px;
+      overflow-y: auto;
+      scrollbar-gutter: stable;
+      overscroll-behavior: contain;
+      background: var(--bg-page);
+      border: 1px solid var(--arena-grid);
+      border-radius: 3px;
+      padding: 8px 10px;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      line-height: 1.45;
+    }
+
+    .event-row {
+      padding-block: 4px;
+      border-bottom: 1px solid var(--bg-panel);
+      display: grid;
+      grid-template-columns: auto auto 1fr;
+      gap: 8px;
+      align-items: baseline;
+    }
+
+    .event-row:last-child { border-bottom: none; }
+    .event-ts { color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+    .event-tag {
+      font-size: 10px;
+      font-weight: 600;
+      text-transform: uppercase;
+      padding: 1px 5px;
+      border-radius: 2px;
+      background: var(--bg-panel);
+      border: 1px solid var(--arena-grid);
+      color: var(--text-primary);
+    }
+    .event-msg { color: var(--text-primary); word-break: break-word; }
+  </style>
+</head>
+<body>
+  <main class="app">
+    <section class="arena-card">
+      <header class="champ-header">
+        <div>
+          <div class="champ-kicker">AgentWars Championship</div>
+          <h1 class="champ-title">Isolation Arena</h1>
+        </div>
+        <div class="turn-box">
+          <div class="turn-box-label">Turn</div>
+          <div id="turnCounter" class="turn-box-num">00</div>
+        </div>
+      </header>
+
+      <div class="matchup-bar">
+        <div class="agent-pill">
+          <div class="agent-badge a">A</div>
+          <div>
+            <div class="agent-name a">Agent A <span id="tagA"></span></div>
+            <div id="subA" class="agent-status">Active</div>
+          </div>
+        </div>
+        <div class="vs-label">VS</div>
+        <div class="agent-pill right">
+          <div>
+            <div class="agent-name b"><span id="tagB"></span> Agent B</div>
+            <div id="subB" class="agent-status">Active</div>
+          </div>
+          <div class="agent-badge b">B</div>
+        </div>
+      </div>
+
+      <div class="board-frame">
+        <div id="grid" class="arena-board" aria-label="AgentWars 9 by 9 stone arena"></div>
+      </div>
+
+      <div class="controls">
+        <button id="prevBtn" type="button">Prev</button>
+        <input id="scrubber" type="range" min="0" max="0" value="0" aria-label="Turn timeline" />
+        <button id="nextBtn" type="button">Next</button>
+        <button id="playBtn" type="button">Pause</button>
+        <button id="liveBtn" type="button">Latest</button>
+        <button id="revealBtn" type="button" class="active" style="display:none">Full 9×9</button>
+        <span id="turnLabel" class="turn-readout">0 / 0</span>
+      </div>
+
+      <div class="spectate-bar">
+        <span class="spectate-label">Spectate Pace</span>
+        <div class="speed-group" role="group" aria-label="Spectate reveal speed">
+          <button type="button" class="chip speed-btn" data-speed="500" aria-pressed="false">0.5s</button>
+          <button type="button" class="chip speed-btn" data-speed="1000" aria-pressed="true">1.0s</button>
+          <button type="button" class="chip speed-btn" data-speed="1500" aria-pressed="false">1.5s</button>
+          <button type="button" class="chip speed-btn" data-speed="0" aria-pressed="false">Instant</button>
+        </div>
+      </div>
+
+      <div class="legend" aria-label="Arena legend">
+        <span class="legend-item"><span class="lg-dot" style="background:var(--agent-a)"></span>Agent A</span>
+        <span class="legend-item"><span class="lg-dot" style="background:var(--agent-b)"></span>Agent B</span>
+        <span class="legend-item"><span class="lg-box" style="background:var(--obstacle);border:1.5px solid var(--obstacle-shadow)"></span>Obstacle</span>
+        <span class="legend-item"><span class="lg-box" style="background:#CFC2AA;border:1.5px solid var(--arena-border);font-size:11px;font-weight:700;line-height:1;color:var(--obstacle-shadow)">×</span>Visited Trail</span>
+        <span class="legend-item"><span class="lg-box" style="background:var(--bomb-pickup);border:1.5px solid var(--bomb-armed)"></span>Bomb Pickup</span>
+        <span class="legend-item"><span class="lg-box" style="background:var(--fog);border:1px solid var(--arena-border)"></span>Fog of War</span>
+      </div>
+    </section>
+
+    <aside class="side-panel">
+      <div id="annBanner" class="announcement">
+        <div>
+          <div id="annTitle" class="ann-title">Awaiting Match</div>
+          <div id="annSub" class="ann-sub">Fog-of-war view</div>
+        </div>
+        <span id="modeBadge" class="mode-tag">practice</span>
+      </div>
+
+      <div class="telemetry-grid">
+        <div class="stat-box">
+          <div class="stat-label">Match ID</div>
+          <div id="matchId" class="stat-val" title="">-</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">Strikes</div>
+          <div id="strikesVal" class="stat-val">0 / 3</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">Your Position</div>
+          <div id="posVal" class="stat-val">-</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">Opponent (Vision)</div>
+          <div id="oppVal" class="stat-val">-</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">Bomb Status</div>
+          <div id="bombVal" class="stat-val">-</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">Chosen Action</div>
+          <div id="actionVal" class="stat-val">-</div>
+        </div>
+      </div>
+
+      <div class="stat-box">
+        <div class="stat-label">Legal Moves</div>
+        <div id="legalVal" class="stat-val">-</div>
+      </div>
+
+      <div class="events-wrap">
+        <div class="stat-label">Battle Log</div>
+        <div id="events" class="events"></div>
+      </div>
+    </aside>
+  </main>
+
+  <script>
+    let state = null;
+    let spectateSpeedMs = 1000;
+    let spectatePaused = false;
+    let spectateTimer = null;
+    let revealFinal = true;
+    let selectedIndex = 0;
+    let lastMatchId = null;
+    let activeEs = null;
+
+    const gridEl = document.getElementById('grid');
+    const scrubberEl = document.getElementById('scrubber');
+    const playBtn = document.getElementById('playBtn');
+    const liveBtn = document.getElementById('liveBtn');
+    const revealBtn = document.getElementById('revealBtn');
+    const prevBtn = document.getElementById('prevBtn');
+    const nextBtn = document.getElementById('nextBtn');
+
+    function stopSpectateLoop() {
+      if (spectateTimer) {
+        clearInterval(spectateTimer);
+        spectateTimer = null;
+      }
+    }
+
+    function updateSpectateControls() {
+      if (spectateSpeedMs === 0) {
+        playBtn.textContent = 'Live';
+        playBtn.disabled = true;
+      } else {
+        playBtn.disabled = false;
+        playBtn.textContent = spectatePaused ? 'Resume' : 'Pause';
+      }
+      document.querySelectorAll('.speed-btn').forEach((btn) => {
+        btn.setAttribute('aria-pressed', String(Number(btn.dataset.speed) === spectateSpeedMs));
+      });
+    }
+
+    function startSpectateLoop() {
+      stopSpectateLoop();
+      updateSpectateControls();
+      if (spectateSpeedMs === 0 || spectatePaused) return;
+      spectateTimer = setInterval(() => {
+        const frames = (state && state.frames) || [];
+        const maxIdx = Math.max(0, frames.length - 1);
+        if (selectedIndex < maxIdx) {
+          selectedIndex += 1;
+          render();
+        } else if (state && state.endInfo) {
+          stopSpectateLoop();
+          render();
+        }
+      }, spectateSpeedMs);
+    }
+
+    const BRICK_SVG = '<svg width="78%" height="78%" viewBox="0 0 28 28" fill="none" stroke="#554D42" stroke-width="1.6"><rect x="2" y="3" width="24" height="22" fill="#918576"/><path d="M2 10h24M2 18h24M10 3v7M20 10v8M12 18v7"/></svg>';
+    const CROSS_SVG = '<svg width="62%" height="62%" viewBox="0 0 24 24" fill="none" stroke="#554D42" stroke-width="2.6" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+    const BOMB_SVG = '<svg width="74%" height="74%" viewBox="0 0 28 28" fill="none"><circle cx="13" cy="16" r="7.5" fill="#292724"/><path d="M17.5 10.5L21 7" stroke="#292724" stroke-width="2.2" stroke-linecap="round"/><circle cx="22" cy="6" r="2.2" fill="#FFF0B5" stroke="#D65B24" stroke-width="1.2"/></svg>';
+
+    function key(r, c) { return r + ',' + c; }
+
+    function render() {
+      if (!state) return;
+
+      document.getElementById('modeBadge').textContent = state.mode || 'practice';
+      const matchIdEl = document.getElementById('matchId');
+      matchIdEl.textContent = state.matchId || '-';
+      matchIdEl.title = state.matchId || '';
+
+      const you = state.you || 'A';
+      document.getElementById('tagA').textContent = you === 'A' ? '(YOU)' : '';
+      document.getElementById('tagB').textContent = you === 'B' ? '(YOU)' : '';
+
+      const frames = state.frames || [];
+      const maxIdx = Math.max(0, frames.length - 1);
+      scrubberEl.max = String(maxIdx);
+      if (spectateSpeedMs === 0 && !spectatePaused) {
+        selectedIndex = maxIdx;
+      } else {
+        selectedIndex = Math.min(Math.max(0, selectedIndex), maxIdx);
+      }
+      scrubberEl.value = String(selectedIndex);
+      liveBtn.classList.toggle('active', frames.length > 0 && selectedIndex === maxIdx);
+      updateSpectateControls();
+
+      const frame = frames[selectedIndex] || null;
+      const finalBoard = state.endInfo && state.endInfo.finalBoard ? state.endInfo.finalBoard : null;
+      const atFinalFrame = Boolean(frames.length === 0 || selectedIndex >= maxIdx);
+      const showFinalOutcome = Boolean(state.endInfo && atFinalFrame);
+      const showFullBoard = Boolean(finalBoard && atFinalFrame && revealFinal);
+
+      revealBtn.style.display = (finalBoard && atFinalFrame) ? 'inline-block' : 'none';
+      revealBtn.classList.toggle('active', showFullBoard);
+
+      const tNum = showFullBoard ? finalBoard.t : (frame ? frame.t : 0);
+      document.getElementById('turnCounter').textContent = String(tNum).padStart(2, '0');
+      document.getElementById('turnLabel').textContent = frames.length ? `${selectedIndex + 1} / ${frames.length}` : '0 / 0';
+
+      const size = (showFullBoard ? finalBoard.size : state.size) || 9;
+      const obstacles = new Set(((showFullBoard ? finalBoard.obstacles : state.obstacles) || []).map(([r, c]) => key(r, c)));
+      const knownTrails = new Set((showFullBoard ? finalBoard.trails : (frame ? frame.knownTrails : [])).map(([r, c]) => key(r, c)));
+      const myPos = showFullBoard ? (you === 'B' ? finalBoard.posB : finalBoard.posA) : (frame ? frame.pos : null);
+      const oppPos = showFullBoard ? (you === 'B' ? finalBoard.posA : finalBoard.posB) : (frame ? frame.opp : null);
+      const activePlaced = showFullBoard ? finalBoard.placed : (frame ? frame.placed : null);
+      const activePickup = showFullBoard ? finalBoard.pickup : (frame ? frame.pickup : false);
+
+      gridEl.innerHTML = '';
+
+      for (let r = 0; r < size; r++) {
+        for (let c = 0; c < size; c++) {
+          const cell = document.createElement('div');
+          cell.className = 'cell';
+          if ((r + c) % 2 === 1) cell.classList.add('alt');
+
+          const k = key(r, c);
+          const inVision = myPos
+            ? Math.abs(r - myPos[0]) <= 2 && Math.abs(c - myPos[1]) <= 2
+            : false;
+
+          if (!showFullBoard && !inVision) {
+            cell.classList.add('fog');
+            if (obstacles.has(k)) {
+              const m = document.createElement('div');
+              m.className = 'masonry';
+              m.innerHTML = BRICK_SVG;
+              cell.appendChild(m);
+            }
+            gridEl.appendChild(cell);
+            continue;
+          }
+
+          // Draw 5x5 live vision perimeter when myPos is known
+          if (myPos && inVision) {
+            const visClass = you === 'B' ? 'vis-b' : 'vis-a';
+            const dr = r - myPos[0];
+            const dc = c - myPos[1];
+            cell.classList.add(visClass);
+            if (dr === -2 || r === 0) cell.classList.add('v-top');
+            if (dr === 2 || r === size - 1) cell.classList.add('v-bottom');
+            if (dc === -2 || c === 0) cell.classList.add('v-left');
+            if (dc === 2 || c === size - 1) cell.classList.add('v-right');
+          }
+
+          if (
+            activePlaced &&
+            Math.abs(r - activePlaced.pos[0]) <= 1 &&
+            Math.abs(c - activePlaced.pos[1]) <= 1
+          ) {
+            cell.classList.add('blast-warn');
+          }
+
+          if (obstacles.has(k)) {
+            const m = document.createElement('div');
+            m.className = 'masonry';
+            m.innerHTML = BRICK_SVG;
+            cell.appendChild(m);
+          } else if (knownTrails.has(k)) {
+            const tb = document.createElement('div');
+            tb.className = 'trail-block';
+            tb.innerHTML = CROSS_SVG;
+            cell.appendChild(tb);
+          }
+
+          if (activePickup && r === 4 && c === 4) {
+            const p = document.createElement('div');
+            p.className = 'pickup-box';
+            p.innerHTML = BOMB_SVG;
+            cell.appendChild(p);
+          }
+
+          if (myPos && myPos[0] === r && myPos[1] === c) {
+            const tok = document.createElement('div');
+            tok.className = 'token ' + (you === 'B' ? 'b' : 'a');
+            tok.textContent = you;
+            cell.appendChild(tok);
+          } else if (oppPos && oppPos[0] === r && oppPos[1] === c) {
+            const oppSeat = you === 'A' ? 'B' : 'A';
+            const tok = document.createElement('div');
+            tok.className = 'token ' + (oppSeat === 'B' ? 'b' : 'a');
+            tok.textContent = oppSeat;
+            cell.appendChild(tok);
+          } else if (activePlaced && activePlaced.pos[0] === r && activePlaced.pos[1] === c) {
+            const ab = document.createElement('div');
+            ab.className = 'armed-bomb';
+            ab.textContent = activePlaced.cd != null ? String(activePlaced.cd) : '!';
+            cell.appendChild(ab);
+          }
+
+          gridEl.appendChild(cell);
+        }
+      }
+
+      // Status & Matchup Banner
+      const annBanner = document.getElementById('annBanner');
+      const annTitle = document.getElementById('annTitle');
+      const annSub = document.getElementById('annSub');
+      annBanner.className = 'announcement';
+
+      if (showFinalOutcome) {
+        const won = state.endInfo.won;
+        const draw = state.endInfo.draw;
+        annBanner.classList.add(won ? 'win' : draw ? 'draw' : 'loss');
+        annTitle.textContent = won ? 'Victory' : draw ? 'Draw' : 'Defeat';
+        annSub.textContent = `${state.endInfo.reason} · Turn ${state.endInfo.t}`;
+        document.getElementById('subA').textContent = state.endInfo.winner === 'A' ? 'Winner' : draw ? 'Draw' : 'Eliminated';
+        document.getElementById('subB').textContent = state.endInfo.winner === 'B' ? 'Winner' : draw ? 'Draw' : 'Eliminated';
+      } else if (frame) {
+        const bufferedBehind = Math.max(0, maxIdx - selectedIndex);
+        const speedLabel = spectateSpeedMs === 0 ? 'Instant' : `${(spectateSpeedMs / 1000).toFixed(1)}s/T`;
+        annTitle.textContent = `Spectating · Turn ${frame.t}`;
+        annSub.textContent = spectatePaused
+          ? `Paused${bufferedBehind > 0 ? ` (+${bufferedBehind} buffered)` : ''}`
+          : `${speedLabel}${bufferedBehind > 0 ? ` (+${bufferedBehind} buffered)` : ''}`;
+        document.getElementById('subA').textContent = 'Alive';
+        document.getElementById('subB').textContent = 'Alive';
+      } else {
+        annTitle.textContent = 'Awaiting Match';
+        annSub.textContent = state.status || 'idle';
+      }
+
+      if (frame) {
+        document.getElementById('strikesVal').textContent = `${frame.strikes} / ${state.maxStrikes || 3}`;
+        document.getElementById('posVal').textContent = myPos ? `[${myPos[0]}, ${myPos[1]}]` : `[${frame.pos[0]}, ${frame.pos[1]}]`;
+        document.getElementById('oppVal').textContent = oppPos
+          ? `[${oppPos[0]}, ${oppPos[1]}]`
+          : 'In fog';
+        document.getElementById('bombVal').textContent = showFullBoard
+          ? (finalBoard.bombOwner ? `Held by ${finalBoard.bombOwner}` : finalBoard.placed ? `Armed [${finalBoard.placed.pos[0]},${finalBoard.placed.pos[1]}]` : finalBoard.pickup ? 'At [4,4]' : 'None')
+          : frame.hasBomb
+            ? 'Holding bomb'
+            : frame.placed
+              ? `Armed [${frame.placed.pos[0]},${frame.placed.pos[1]}]`
+              : 'None';
+        document.getElementById('legalVal').textContent = (frame.legalMoves || []).join(', ') || 'none';
+        document.getElementById('actionVal').textContent = frame.chosenAction || '-';
+      }
+
+      const eventsEl = document.getElementById('events');
+      eventsEl.innerHTML = '';
+      for (const ev of (state.events || []).slice(-60).reverse()) {
+        const row = document.createElement('div');
+        row.className = 'event-row';
+        const ts = document.createElement('span');
+        ts.className = 'event-ts';
+        ts.textContent = ev.ts;
+        const tag = document.createElement('span');
+        tag.className = 'event-tag';
+        tag.textContent = ev.type;
+        const msg = document.createElement('span');
+        msg.className = 'event-msg';
+        msg.textContent = ev.message;
+        row.appendChild(ts);
+        row.appendChild(tag);
+        row.appendChild(msg);
+        eventsEl.appendChild(row);
+      }
+    }
+
+    scrubberEl.addEventListener('input', () => {
+      spectatePaused = true;
+      stopSpectateLoop();
+      selectedIndex = Number(scrubberEl.value);
+      render();
+    });
+    playBtn.addEventListener('click', () => {
+      if (spectateSpeedMs === 0) return;
+      const frames = (state && state.frames) || [];
+      const maxIdx = Math.max(0, frames.length - 1);
+      if (!spectatePaused) {
+        spectatePaused = true;
+        stopSpectateLoop();
+      } else {
+        spectatePaused = false;
+        if (frames.length > 0 && selectedIndex >= maxIdx && state && state.endInfo) {
+          selectedIndex = 0;
+        }
+        startSpectateLoop();
+      }
+      render();
+    });
+    liveBtn.addEventListener('click', () => {
+      const frames = (state && state.frames) || [];
+      selectedIndex = Math.max(0, frames.length - 1);
+      if (spectateSpeedMs > 0) {
+        spectatePaused = true;
+        stopSpectateLoop();
+      }
+      render();
+    });
+    revealBtn.addEventListener('click', () => {
+      revealFinal = !revealFinal;
+      if (revealFinal && state && state.frames) {
+        selectedIndex = Math.max(0, state.frames.length - 1);
+      }
+      render();
+    });
+    prevBtn.addEventListener('click', () => {
+      spectatePaused = true;
+      stopSpectateLoop();
+      selectedIndex = Math.max(0, selectedIndex - 1);
+      render();
+    });
+    nextBtn.addEventListener('click', () => {
+      spectatePaused = true;
+      stopSpectateLoop();
+      const maxIdx = Math.max(0, ((state && state.frames) || []).length - 1);
+      selectedIndex = Math.min(maxIdx, selectedIndex + 1);
+      render();
+    });
+    document.querySelectorAll('.speed-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        spectateSpeedMs = Number(btn.dataset.speed);
+        if (spectateSpeedMs === 0) {
+          spectatePaused = false;
+          stopSpectateLoop();
+          const maxIdx = Math.max(0, ((state && state.frames) || []).length - 1);
+          selectedIndex = maxIdx;
+        } else {
+          spectatePaused = false;
+          startSpectateLoop();
+        }
+        render();
+      });
+    });
+
+    function applyIncomingState(nextState) {
+      const nextMatchId = nextState ? nextState.matchId : null;
+      const isNewMatch = Boolean(nextMatchId && nextMatchId !== lastMatchId);
+      state = nextState;
+      if (isNewMatch) {
+        lastMatchId = nextMatchId;
+        spectatePaused = false;
+        const maxIdx = Math.max(0, ((state && state.frames) || []).length - 1);
+        selectedIndex = spectateSpeedMs === 0 ? maxIdx : 0;
+        startSpectateLoop();
+      }
+      render();
+    }
+
+    async function init() {
+      const res = await fetch('/state');
+      applyIncomingState(await res.json());
+      if (spectateSpeedMs > 0 && !spectatePaused) {
+        startSpectateLoop();
+      }
+      activeEs = new EventSource('/events');
+      activeEs.onmessage = (msg) => {
+        try { applyIncomingState(JSON.parse(msg.data)); } catch {}
+      };
+    }
+
+    window.addEventListener('beforeunload', () => {
+      stopSpectateLoop();
+      if (activeEs) {
+        try { activeEs.close(); } catch {}
+        activeEs = null;
+      }
+    });
+
+    init();
+  </script>
+</body>
+</html>

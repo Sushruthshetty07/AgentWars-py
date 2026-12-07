@@ -32,16 +32,17 @@ class LocalViewer:
         self._html_bytes = _VIEWER_HTML_PATH.read_bytes()
 
         self._state: dict[str, Any] = {
-            "status": "IDLE",
+            "status": "idle",
             "mode": "",
-            "matchId": "",
-            "you": "",
+            "matchId": None,
+            "you": None,
             "size": 9,
             "maxStrikes": 3,
             "turnTimeoutMs": 5000,
             "obstacles": [],
-            "result": "-",
-            "history": [],
+            "oppStart": None,
+            "frames": [],
+            "endInfo": None,
             "events": [],
         }
 
@@ -122,8 +123,8 @@ class LocalViewer:
                 self.send_header("Content-Length", "0")
                 self.end_headers()
 
-            def _write_sse(self, event: str, data: str) -> None:
-                msg = f"event: {event}\ndata: {data}\n\n".encode("utf-8")
+            def _write_sse(self, _event: str, data: str) -> None:
+                msg = f"data: {data}\n\n".encode("utf-8")
                 self.wfile.write(msg)
                 self.wfile.flush()
 
@@ -184,11 +185,11 @@ class LocalViewer:
                 except (queue.Empty, queue.Full):
                     pass
 
-    def log_event(self, message: str) -> None:
+    def log_event(self, message: str, event_type: str = "info") -> None:
         ts = datetime.now().strftime("%H:%M:%S")
         with self._lock:
             events: list[dict[str, str]] = self._state["events"]
-            events.append({"time": ts, "msg": message})
+            events.append({"ts": ts, "type": event_type, "message": message})
             if len(events) > _MAX_EVENTS:
                 del events[: len(events) - _MAX_EVENTS]
             self._broadcast_locked()
@@ -200,19 +201,8 @@ class LocalViewer:
 
     def on_match_start(self, start: StartInfo, board: BoardState, mode: str) -> None:
         ts = datetime.now().strftime("%H:%M:%S")
-        initial_snap = {
-            "t": 0,
-            "pos": list(start.pos),
-            "opp": None,
-            "oppLastSeen": list(start.opp_start),
-            "trails": [],
-            "pickup": False,
-            "hasBomb": False,
-            "placed": None,
-            "strikes": 0,
-        }
         with self._lock:
-            self._state["status"] = "RUNNING"
+            self._state["status"] = "running"
             self._state["mode"] = mode
             self._state["matchId"] = start.match_id
             self._state["you"] = start.you
@@ -220,25 +210,28 @@ class LocalViewer:
             self._state["maxStrikes"] = start.max_strikes
             self._state["turnTimeoutMs"] = start.turn_timeout_ms
             self._state["obstacles"] = [list(c) for c in start.obstacles]
-            self._state["result"] = "-"
-            self._state["finalBoard"] = None
-            self._state["history"] = [initial_snap]
+            self._state["oppStart"] = list(start.opp_start)
+            self._state["frames"] = []
+            self._state["endInfo"] = None
             self._state["events"].append(
                 {
-                    "time": ts,
-                    "msg": f"Match {start.match_id[:8]} started as {start.you} at {list(start.pos)}",
+                    "ts": ts,
+                    "type": "start",
+                    "message": f"Match {start.match_id} started as seat {start.you} at {list(start.pos)}",
                 }
             )
             self._broadcast_locked()
 
-    def on_turn(self, state: TurnState) -> None:
+    def on_turn(self, state: TurnState, chosen_action: str | None = None) -> None:
         board = state.board
-        snap = {
+        frame: dict[str, Any] = {
             "t": state.t,
             "pos": list(state.pos),
             "opp": list(state.opp) if state.opp is not None else None,
             "oppLastSeen": list(board.opp_last_seen) if board.opp_last_seen is not None else None,
-            "trails": [list(c) for c in sorted(board.trails)],
+            "oppLastSeenTurn": state.t if state.opp is not None else 0,
+            "visibleTrails": [list(c) for c in state.trails],
+            "knownTrails": [list(c) for c in sorted(board.trails)],
             "pickup": state.pickup,
             "hasBomb": state.has_bomb,
             "placed": (
@@ -251,9 +244,13 @@ class LocalViewer:
                 else None
             ),
             "strikes": state.strikes,
+            "deadlineMs": state.deadline_ms,
+            "legalMoves": board.legal_moves(),
         }
+        if chosen_action is not None:
+            frame["chosenAction"] = chosen_action
         with self._lock:
-            self._state["history"].append(snap)
+            self._state["frames"].append(frame)
             self._broadcast_locked()
 
     def on_match_end(
@@ -261,13 +258,24 @@ class LocalViewer:
         winner: str | None,
         reason: str,
         turn: int,
+        you: str | None = None,
         final_board: dict[str, Any] | None = None,
     ) -> None:
         ts = datetime.now().strftime("%H:%M:%S")
         summary = f"{'DRAW' if winner is None else f'Winner {winner}'} ({reason}) at T={turn}"
+        won = you is not None and winner == you
+        draw = winner is None
         with self._lock:
-            self._state["status"] = "ENDED"
-            self._state["result"] = summary
-            self._state["finalBoard"] = final_board
-            self._state["events"].append({"time": ts, "msg": summary})
+            self._state["status"] = "finished"
+            self._state["endInfo"] = {
+                "matchId": self._state.get("matchId") or "",
+                "winner": winner,
+                "reason": reason,
+                "t": turn,
+                "you": you,
+                "won": won,
+                "draw": draw,
+                "finalBoard": final_board,
+            }
+            self._state["events"].append({"ts": ts, "type": "end", "message": summary})
             self._broadcast_locked()

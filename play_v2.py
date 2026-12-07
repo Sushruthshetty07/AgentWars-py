@@ -20,6 +20,7 @@ Strategy:
 from __future__ import annotations
 
 import random
+import os
 import time
 from collections import deque
 from typing import Any
@@ -1054,6 +1055,7 @@ def on_turn(
     tournament_state: dict[str, Any],
 ) -> Action:
     try:
+        time.sleep(float(os.environ.get("SLOW", "0")))
         return choose(state, match_state)
     except Exception as exc:  # never crash: fall back to any legal move
         print("[agent] error:", repr(exc))
