@@ -22,6 +22,7 @@ from __future__ import annotations
 import random
 import time
 from collections import deque
+from functools import lru_cache
 from typing import Any
 
 from client import (
@@ -503,6 +504,149 @@ def choose_rep_opps(belief: set[int], me: int) -> list[int]:
     return reps
 
 
+def exact_small_endgame(
+    me: int,
+    opp_cells: tuple[int, ...],
+    blocked: list[bool],
+    deadline: float,
+    node_limit: int = 12000,
+) -> Direction | None:
+    """Solve compact, fully visible endgames with simultaneous-move minimax.
+
+    Returns None if the position is too large or the search reaches its budget,
+    allowing the regular evaluator to handle uncertain or larger positions.
+    """
+    open_cells = [i for i, is_blocked in enumerate(blocked) if not is_blocked]
+    opp_cells = tuple(dict.fromkeys(o for o in opp_cells if o != me and not blocked[o]))
+    if len(open_cells) > 22 or not opp_cells or blocked[me]:
+        return None
+
+    bit = [1 << i for i in range(SIZE)]
+    initial = 0
+    for i, is_blocked in enumerate(blocked):
+        if is_blocked:
+            initial |= bit[i]
+    nodes = 0
+    aborted = False
+
+    def legal(pos: int, other: int, trails: int) -> tuple[int, ...]:
+        return tuple(nb for nb in NBRS_IDX[pos] if nb != other and not (trails & bit[nb]))
+
+    def longest_path(start: int, trails: int) -> int:
+        seen = trails | bit[start]
+        best = 0
+        stack = [(start, 0, iter(NBRS_IDX[start]))]
+        while stack:
+            cur, depth, nbrs = stack[-1]
+            try:
+                nb = next(nbrs)
+            except StopIteration:
+                stack.pop()
+                if stack:
+                    seen &= ~bit[cur]
+                continue
+            if not (seen & bit[nb]):
+                nd = depth + 1
+                if nd > best:
+                    best = nd
+                seen |= bit[nb]
+                stack.append((nb, nd, iter(NBRS_IDX[nb])))
+        return best
+
+    def connected(a: int, b: int, trails: int) -> bool:
+        seen = bit[a]
+        todo = [a]
+        while todo:
+            cur = todo.pop()
+            if cur == b:
+                return True
+            for nb in NBRS_IDX[cur]:
+                if not (trails & bit[nb]) and not (seen & bit[nb]):
+                    seen |= bit[nb]
+                    todo.append(nb)
+        return False
+
+    @lru_cache(maxsize=None)
+    def solve(a: int, b: int, trails: int, depth: int) -> int:
+        nonlocal nodes, aborted
+        nodes += 1
+        if nodes > node_limit or time.perf_counter() >= deadline:
+            aborted = True
+            return 0
+        la = legal(a, b, trails)
+        lb = legal(b, a, trails)
+        if not la and not lb:
+            return 0
+        if not la:
+            return -1000 + depth
+        if not lb:
+            return 1000 - depth
+        if not connected(a, b, trails):
+            pa = longest_path(a, trails)
+            pb = longest_path(b, trails)
+            return (1000 - (depth + pb + 1) if pa > pb else
+                    -1000 + (depth + pa + 1) if pa < pb else 0)
+        if depth >= 16:
+            pa = longest_path(a, trails | bit[b])
+            pb = longest_path(b, trails | bit[a])
+            return 500 + pa - pb if pa > pb else -500 + pa - pb if pa < pb else 0
+
+        best_a = -2000
+        for ma in la:
+            worst_b = 2000
+            for mb in lb:
+                if ma == mb:
+                    value = solve(a, b, trails | bit[ma], depth + 1)
+                else:
+                    value = solve(ma, mb, trails | bit[a] | bit[b], depth + 1)
+                if value < worst_b:
+                    worst_b = value
+                if worst_b <= best_a:
+                    break
+            if worst_b > best_a:
+                best_a = worst_b
+        return best_a
+
+    root_moves = tuple(
+        d for d in NBRS_IDX[me]
+        if not blocked[d] and all(d != o for o in opp_cells)
+    )
+    if not root_moves:
+        return None
+    best_move: int | None = None
+    best_value = -2000
+    for my_move in root_moves:
+        worst = 2000
+        for opp in opp_cells:
+            opp_moves = legal(opp, me, initial)
+            if not opp_moves:
+                worst = min(worst, 1000)
+                continue
+            for opp_move in opp_moves:
+                if my_move == opp_move:
+                    value = solve(me, opp, initial | bit[my_move], 1)
+                else:
+                    value = solve(my_move, opp_move, initial | bit[me] | bit[opp], 1)
+                if value < worst:
+                    worst = value
+                if worst <= best_value:
+                    break
+            if worst <= best_value:
+                break
+        if worst > best_value:
+            best_value, best_move = worst, my_move
+        if aborted:
+            return None
+
+    if best_move is None or aborted:
+        return None
+    for direction, (dr, dc) in DIR_DELTAS.items():
+        r, c = divmod(me, N)
+        if (r + dr) * N + c + dc == best_move:
+            return direction
+    return None
+
+
 def evaluate_pair(
     me: int,
     opp_cells: tuple[int, ...],
@@ -771,6 +915,56 @@ def try_breakout_bomb(
     return None
 
 
+def _max_safe_bomb_step(
+    start: int,
+    must_out_from: int,
+    steps_to_end: int,
+    hard_blocked: list[bool],
+    me: int,
+    bomb_idx: int,
+    zset: frozenset[int],
+) -> int:
+    """Return max step s in [-1..steps_to_end] reachable while staying outside zset for all s >= must_out_from."""
+    if must_out_from == 0 and start in zset:
+        return -1
+    if steps_to_end == 0:
+        return 0
+    visited = [False] * SIZE
+    visited[me] = True
+    visited[start] = True
+    nodes = 0
+    node_limit = 500
+
+    def dfs(cur: int, step: int) -> int:
+        nonlocal nodes
+        if step == steps_to_end:
+            return steps_to_end
+        if nodes >= node_limit:
+            return step
+        nodes += 1
+        nxt_step = step + 1
+        best = step
+        # Prefer staying outside zset and farther from bomb first
+        cands = [
+            nb for nb in NBRS_IDX[cur]
+            if not visited[nb] and not hard_blocked[nb] and nb != bomb_idx
+            and not (nxt_step >= must_out_from and nb in zset)
+        ]
+        if len(cands) > 1:
+            cands.sort(key=lambda x: (x in zset, -CHEB[x][bomb_idx]))
+        for nb in cands:
+            visited[nb] = True
+            res = dfs(nb, nxt_step)
+            visited[nb] = False
+            if res > best:
+                best = res
+                if best == steps_to_end:
+                    return best
+        return best
+
+    return dfs(start, 0)
+
+
 def filter_bomb_candidates(
     cands: list[tuple[Direction, int]],
     state: TurnState,
@@ -802,25 +996,25 @@ def filter_bomb_candidates(
 
     t_min = p.pt + 2
     t_max = p.pt + 5
-    if state.t >= t_min:
+    if state.t >= t_max:
         out = [c for c in cands if c[1] not in zset]
         if out:
-            return out, (state.t == t_max)
+            return out, True
         return cands, False
 
-    rem_min = t_min - state.t
-    was_me = hard_blocked[me]
-    hard_blocked[me] = True
-    try:
-        for extra in range(0, 4):
-            ok = [
-                c for c in cands
-                if find_escape_path(c[1], rem_min + extra, hard_blocked, bomb_idx, zset) is not None
-            ]
-            if ok:
-                return ok, False
-    finally:
-        hard_blocked[me] = was_me
+    steps_to_end = t_max - state.t
+    must_out_from = max(0, t_min - state.t)
+    scored_steps: list[tuple[int, tuple[Direction, int]]] = []
+    for c in cands:
+        s = _max_safe_bomb_step(
+            c[1], must_out_from, steps_to_end, hard_blocked, me, bomb_idx, zset
+        )
+        scored_steps.append((s, c))
+    best_step = max(s for s, _ in scored_steps)
+    if best_step >= 0:
+        ok = [c for s, c in scored_steps if s == best_step]
+        if ok:
+            return ok, False
     return cands, False
 
 
@@ -887,6 +1081,23 @@ def choose(state: TurnState, ms: dict[str, Any]) -> Action:
     hard_stop = t0 + budget
     opp_visible = state.opp is not None
     opp_cells = (rc_to_idx(*state.opp),) if opp_visible else tuple(ms["belief"])
+
+    # Tiny, high-information endgames are cheap enough to solve exactly. This
+    # replaces the heuristic search only when the whole known board is small;
+    # larger or foggy positions continue through the normal evaluator.
+    exact_opponents = (
+        (rc_to_idx(*state.opp),) if opp_visible
+        else tuple(ms["belief"]) if len(ms["belief"]) <= 2
+        else ()
+    )
+    if exact_opponents and state.placed is None and not state.has_bomb:
+        exact = exact_small_endgame(
+            me, exact_opponents, eval_hard,
+            min(hard_stop, t0 + 0.08),
+        )
+        if exact is not None and any(d == exact for d, _ in pool):
+            ms["intended_move"] = rc_to_idx(*b.simulate_move(exact))
+            return move(exact)
 
     if state.has_bomb and state.placed is None:
         best_raw = 0
