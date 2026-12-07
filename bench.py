@@ -388,6 +388,7 @@ class SimGame:
         self.has_bomb = {"A": False, "B": False}
         self.appear = rng.randint(3, 12)
         self.pickup = False
+        self.bomb_spawned = False
         self.destroyed = False
         self.placed: tuple[tuple[int, int], int, int, str] | None = None
         self.boards: dict[str, BoardState] = {}
@@ -467,6 +468,7 @@ class SimGame:
         for t in range(1, max_turns):
             if (
                 not self.pickup
+                and not self.bomb_spawned
                 and not self.destroyed
                 and not self.has_bomb["A"]
                 and not self.has_bomb["B"]
@@ -475,6 +477,7 @@ class SimGame:
             ):
                 self.trails.discard(CENTRE)
                 self.pickup = True
+                self.bomb_spawned = True
 
             la, lb = self.legal("A"), self.legal("B")
             if not la and not lb:

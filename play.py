@@ -20,7 +20,6 @@ Strategy:
 from __future__ import annotations
 
 import random
-import os
 import time
 from collections import deque
 from typing import Any
@@ -85,7 +84,7 @@ CHEB: tuple[tuple[int, ...], ...] = tuple(
 # Evaluation weights (unified scale across connected & disconnected phases)
 W_SAFE_SPACE = 0.10     # Tie-breaker toward verified cells (blind-alley guard handles traps)
 W_EXP_SPACE = 0.95      # Uncertainty-weighted reachable space (primary survival signal)
-W_SPLIT_PEN = 0.65      # Penalty for stranding part of own space via a bridge move
+W_SPLIT_PEN = 0.25      # Tie-break penalty for stranding cells after scoring post-split space
 W_VOR_VIS = 0.50        # Voronoi diff when opponent is visible / tightly localized
 W_VOR_HID = 0.24        # Representative Voronoi diff when opponent is hidden
 W_MOB = 0.42            # Positive mobility (more exits = harder to cut off)
@@ -337,7 +336,7 @@ def setup_match(start: StartInfo, tournament_state: dict[str, Any]) -> dict[str,
     return {
         "match_id": start.match_id,
         "you": start.you,
-        "rng": random.Random(42),
+        "rng": random.Random(),
         "obstacles": obs,
         "known_trails": set(),
         "last_seen": [0] * SIZE,
@@ -432,18 +431,25 @@ def sync_memory(state: TurnState, ms: dict[str, Any]) -> tuple[list[bool], list[
         belief = expand_belief(ms["belief"], static_block, steps)
 
         p = state.placed
+        keep_bomb_sq = -1
         if p is not None:
             p_idx = rc_to_idx(*p.pos)
-            if ms["my_bomb_pos"] != p_idx and not ms["opp_bomb_seen"]:
-                ms["opp_bomb_seen"] = True
-                ms["opp_has_bomb"] = False
-                rem_steps = max(0, t - p.pt - 1)
-                belief = expand_belief({p_idx}, static_block, rem_steps)
-                if rem_steps >= 1:
-                    belief.discard(p_idx)
+            if ms["my_bomb_pos"] != p_idx:
+                if t == p.pt + 1:
+                    keep_bomb_sq = p_idx
+                if not ms["opp_bomb_seen"]:
+                    ms["opp_bomb_seen"] = True
+                    ms["opp_has_bomb"] = False
+                    rem_steps = max(0, t - p.pt - 1)
+                    belief = expand_belief({p_idx}, static_block, rem_steps)
+                    if rem_steps >= 1:
+                        belief.discard(p_idx)
 
         vis_set = VISION_SET[me]
-        belief = {c for c in belief if c not in vis_set and c != me and not hard_blocked[c]}
+        belief = {
+            c for c in belief
+            if c not in vis_set and c != me and (not hard_blocked[c] or c == keep_bomb_sq)
+        }
         if not belief:
             belief = {
                 c for c in range(SIZE)
@@ -526,19 +532,50 @@ def evaluate_pair(
 
     # Post-move articulation check (skip in fast ply-2 inner leaves)
     split_loss = 0
-    if detailed:
-        if ex == 1:
-            split_loss = 0
-        else:
-            hard_blocked[me] = True
-            next_max = 0
+    ex_eff = ex
+    if detailed and ex >= 2:
+        hard_blocked[me] = True
+        first_nb = -1
+        for nb in NBRS_IDX[me]:
+            if not hard_blocked[nb]:
+                first_nb = nb
+                break
+        first_sz = bfs_count(first_nb, hard_blocked) if first_nb >= 0 else 0
+        if first_sz < reach_cnt - 1:
+            best_dm: list[int] | None = None
+            best_exp = -1.0
+            best_sz = 0
+            best_nb = first_nb
+            seen_in_split = [False] * SIZE
             for nb in NBRS_IDX[me]:
-                if not hard_blocked[nb]:
-                    sz = bfs_count(nb, hard_blocked)
-                    if sz > next_max:
-                        next_max = sz
-            hard_blocked[me] = False
-            split_loss = max(0, (reach_cnt - 1) - next_max)
+                if not hard_blocked[nb] and not seen_in_split[nb]:
+                    sub_dm = bfs_dist((nb,), hard_blocked)
+                    sub_exp = 0.0
+                    sub_sz = 0
+                    for c in range(SIZE):
+                        if sub_dm[c] >= 0:
+                            seen_in_split[c] = True
+                            sub_sz += 1
+                            sub_exp += cell_credit[c]
+                    if sub_exp > best_exp or (sub_exp == best_exp and sub_sz > best_sz):
+                        best_exp = sub_exp
+                        best_sz = sub_sz
+                        best_nb = nb
+                        best_dm = sub_dm
+            split_loss = max(0, (reach_cnt - 1) - best_sz)
+            if best_dm is not None:
+                dm = [d + 1 if d >= 0 else -1 for d in best_dm]
+                dm[me] = 0
+                reach_cnt = 1 + best_sz
+                exp_space = cell_credit[me] + best_exp
+                was_sme = safe_blocked[me]
+                safe_blocked[me] = True
+                sf_sub, frontier = safe_pocket_and_frontier(best_nb, safe_blocked, hard_blocked)
+                safe_blocked[me] = was_sme
+                safe_space = (0 if was_sme else 1) + sf_sub
+                connected = any(dm[o] >= 0 for o in opp_cells)
+                ex_eff = sum(1 for nb in NBRS_IDX[me] if not hard_blocked[nb] and best_dm[nb] >= 0)
+        hard_blocked[me] = False
 
     # Compute Voronoi territory using precomputed opponent BFS when available
     if pre_do_list is not None:
@@ -574,7 +611,7 @@ def evaluate_pair(
             score += 0.35 * lp
         elif split_loss == 0:
             # Warnsdorff packing tie-breaker when cleanly inside a closed component
-            score -= 0.22 * ex
+            score -= 0.22 * ex_eff
         if safe_space < 5 and frontier <= 1:
             score -= (5 - safe_space) * 2.5
         if opp_is_exact and count_exits(opp_cells[0], hard_blocked) == 0:
@@ -587,11 +624,11 @@ def evaluate_pair(
         + W_EXP_SPACE * exp_space
         + w_vor * vor
         - W_SPLIT_PEN * split_loss
-        + W_MOB * min(ex, 5)
+        + W_MOB * min(ex_eff, 5)
         - W_CENT * CHEB[me][CENTRE_IDX]
     )
 
-    if ex == 1:
+    if ex_eff == 1:
         score -= 3.2
 
     # Blind-alley guard: penalize tiny safe pockets that rely on <= 1 unverified exit
@@ -796,8 +833,18 @@ def choose(state: TurnState, ms: dict[str, Any]) -> Action:
     hard_blocked, safe_blocked, cell_credit = sync_memory(state, ms)
     bomb_idx = rc_to_idx(*state.placed.pos) if state.placed is not None else None
 
+    # Compute a legal fallback move BEFORE any search (excluding placed-bomb square)
+    legal_all = b.legal_moves()
+    fallback_dirs = [
+        d for d in legal_all
+        if (c := b.simulate_move(d)) is not None and rc_to_idx(*c) != bomb_idx
+    ]
+    if not fallback_dirs:
+        fallback_dirs = legal_all
+    fallback_action = move(fallback_dirs[0] if fallback_dirs else "N")
+
     cands: list[tuple[Direction, int]] = []
-    for d in b.legal_moves():
+    for d in fallback_dirs:
         cell = b.simulate_move(d)
         if cell is None:
             continue
@@ -807,15 +854,8 @@ def choose(state: TurnState, ms: dict[str, Any]) -> Action:
         cands.append((d, c_idx))
 
     if not cands:
-        if state.has_bomb and state.placed is None:
-            ms["my_bomb_pos"] = me
-            ms["my_cd"] = 2
-            ms["intended_move"] = me
-            return place_bomb(2)
-        legal = b.legal_moves()
-        fallback_d = legal[0] if legal else "N"
         ms["intended_move"] = None
-        return move(fallback_d)
+        return fallback_action
 
     kill_cd = try_kill_bomb(state, ms, hard_blocked)
     if kill_cd is not None:
@@ -840,7 +880,11 @@ def choose(state: TurnState, ms: dict[str, Any]) -> Action:
                 eval_safe[zc] = False
                 eval_credit[zc] = 1.0
 
-    budget = max(0.08, min(0.60, state.deadline_ms / 1000.0 * 0.25)) if state.deadline_ms else 0.25
+    if state.deadline_ms and state.deadline_ms > 0:
+        budget = min(0.9, (state.deadline_ms / 1000.0) * 0.30)
+    else:
+        budget = 0.30
+    hard_stop = t0 + budget
     opp_visible = state.opp is not None
     opp_cells = (rc_to_idx(*state.opp),) if opp_visible else tuple(ms["belief"])
 
@@ -919,7 +963,7 @@ def choose(state: TurnState, ms: dict[str, Any]) -> Action:
                 len(pool) > 1
                 and idx_c < 3
                 and p1 >= top_score - 20.0
-                and (time.perf_counter() - t0) < budget * 0.7
+                and time.perf_counter() < hard_stop
             ):
                 vals.sort(key=lambda x: x[0])
                 p2_worst: list[float] = []
@@ -988,6 +1032,8 @@ def choose(state: TurnState, ms: dict[str, Any]) -> Action:
             static_bl[i] = True
         nxt_opp = expand_belief(set(ms["belief"]), static_bl, 1)
         nxt_opp.discard(me)
+        if state.placed is not None:
+            nxt_opp.discard(rc_to_idx(*state.placed.pos))
         if not nxt_opp:
             nxt_opp = set(ms["belief"]) or {CENTRE_IDX}
         opp_tuple = tuple(nxt_opp)
@@ -1055,10 +1101,8 @@ def on_turn(
     tournament_state: dict[str, Any],
 ) -> Action:
     try:
-        time.sleep(float(os.environ.get("SLOW", "0")))
         return choose(state, match_state)
-    except Exception as exc:  # never crash: fall back to any legal move
-        print("[agent] error:", repr(exc))
+    except Exception:  # never crash: fall back to any legal move avoiding bomb square
         try:
             legal = state.board.legal_moves()
             if state.placed is not None:

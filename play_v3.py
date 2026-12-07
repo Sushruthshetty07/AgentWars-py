@@ -84,19 +84,11 @@ CHEB: tuple[tuple[int, ...], ...] = tuple(
 # Evaluation weights (unified scale across connected & disconnected phases)
 W_SAFE_SPACE = 0.10     # Tie-breaker toward verified cells (blind-alley guard handles traps)
 W_EXP_SPACE = 0.95      # Uncertainty-weighted reachable space (primary survival signal)
-W_SPLIT_PEN = 0.70      # Penalty for stranding part of own space via a bridge move
-W_VOR_VIS = 0.52        # Voronoi diff when opponent is visible / tightly localized
+W_SPLIT_PEN = 0.25      # Tie-break penalty for stranding cells after scoring post-split space
+W_VOR_VIS = 0.50        # Voronoi diff when opponent is visible / tightly localized
 W_VOR_HID = 0.24        # Representative Voronoi diff when opponent is hidden
-W_MOB = 0.44            # Positive mobility (more exits = harder to cut off)
-W_CENT = 0.26           # Contested-phase centralization to control interior & bomb spawn
-W_EDGE = 0.65           # Penalty for drifting onto outer edge during open midgame
-
-IS_EDGE: tuple[bool, ...] = tuple(
-    (i // N in (0, N - 1)) or (i % N in (0, N - 1)) for i in range(SIZE)
-)
-IS_CORNER: tuple[bool, ...] = tuple(
-    (i // N in (0, N - 1)) and (i % N in (0, N - 1)) for i in range(SIZE)
-)
+W_MOB = 0.42            # Positive mobility (more exits = harder to cut off)
+W_CENT = 0.25           # Contested-phase centralization to control center & bomb spawn
 
 tournament_state: dict[str, Any] = {"matches": 0, "wins": 0, "draws": 0, "losses": 0}
 
@@ -439,18 +431,25 @@ def sync_memory(state: TurnState, ms: dict[str, Any]) -> tuple[list[bool], list[
         belief = expand_belief(ms["belief"], static_block, steps)
 
         p = state.placed
+        keep_bomb_sq = -1
         if p is not None:
             p_idx = rc_to_idx(*p.pos)
-            if ms["my_bomb_pos"] != p_idx and not ms["opp_bomb_seen"]:
-                ms["opp_bomb_seen"] = True
-                ms["opp_has_bomb"] = False
-                rem_steps = max(0, t - p.pt - 1)
-                belief = expand_belief({p_idx}, static_block, rem_steps)
-                if rem_steps >= 1:
-                    belief.discard(p_idx)
+            if ms["my_bomb_pos"] != p_idx:
+                if t == p.pt + 1:
+                    keep_bomb_sq = p_idx
+                if not ms["opp_bomb_seen"]:
+                    ms["opp_bomb_seen"] = True
+                    ms["opp_has_bomb"] = False
+                    rem_steps = max(0, t - p.pt - 1)
+                    belief = expand_belief({p_idx}, static_block, rem_steps)
+                    if rem_steps >= 1:
+                        belief.discard(p_idx)
 
         vis_set = VISION_SET[me]
-        belief = {c for c in belief if c not in vis_set and c != me and not hard_blocked[c]}
+        belief = {
+            c for c in belief
+            if c not in vis_set and c != me and (not hard_blocked[c] or c == keep_bomb_sq)
+        }
         if not belief:
             belief = {
                 c for c in range(SIZE)
@@ -533,19 +532,50 @@ def evaluate_pair(
 
     # Post-move articulation check (skip in fast ply-2 inner leaves)
     split_loss = 0
-    if detailed:
-        if ex == 1:
-            split_loss = 0
-        else:
-            hard_blocked[me] = True
-            next_max = 0
+    ex_eff = ex
+    if detailed and ex >= 2:
+        hard_blocked[me] = True
+        first_nb = -1
+        for nb in NBRS_IDX[me]:
+            if not hard_blocked[nb]:
+                first_nb = nb
+                break
+        first_sz = bfs_count(first_nb, hard_blocked) if first_nb >= 0 else 0
+        if first_sz < reach_cnt - 1:
+            best_dm: list[int] | None = None
+            best_exp = -1.0
+            best_sz = 0
+            best_nb = first_nb
+            seen_in_split = [False] * SIZE
             for nb in NBRS_IDX[me]:
-                if not hard_blocked[nb]:
-                    sz = bfs_count(nb, hard_blocked)
-                    if sz > next_max:
-                        next_max = sz
-            hard_blocked[me] = False
-            split_loss = max(0, (reach_cnt - 1) - next_max)
+                if not hard_blocked[nb] and not seen_in_split[nb]:
+                    sub_dm = bfs_dist((nb,), hard_blocked)
+                    sub_exp = 0.0
+                    sub_sz = 0
+                    for c in range(SIZE):
+                        if sub_dm[c] >= 0:
+                            seen_in_split[c] = True
+                            sub_sz += 1
+                            sub_exp += cell_credit[c]
+                    if sub_exp > best_exp or (sub_exp == best_exp and sub_sz > best_sz):
+                        best_exp = sub_exp
+                        best_sz = sub_sz
+                        best_nb = nb
+                        best_dm = sub_dm
+            split_loss = max(0, (reach_cnt - 1) - best_sz)
+            if best_dm is not None:
+                dm = [d + 1 if d >= 0 else -1 for d in best_dm]
+                dm[me] = 0
+                reach_cnt = 1 + best_sz
+                exp_space = cell_credit[me] + best_exp
+                was_sme = safe_blocked[me]
+                safe_blocked[me] = True
+                sf_sub, frontier = safe_pocket_and_frontier(best_nb, safe_blocked, hard_blocked)
+                safe_blocked[me] = was_sme
+                safe_space = (0 if was_sme else 1) + sf_sub
+                connected = any(dm[o] >= 0 for o in opp_cells)
+                ex_eff = sum(1 for nb in NBRS_IDX[me] if not hard_blocked[nb] and best_dm[nb] >= 0)
+        hard_blocked[me] = False
 
     # Compute Voronoi territory using precomputed opponent BFS when available
     if pre_do_list is not None:
@@ -581,7 +611,7 @@ def evaluate_pair(
             score += 0.35 * lp
         elif split_loss == 0:
             # Warnsdorff packing tie-breaker when cleanly inside a closed component
-            score -= 0.22 * ex
+            score -= 0.22 * ex_eff
         if safe_space < 5 and frontier <= 1:
             score -= (5 - safe_space) * 2.5
         if opp_is_exact and count_exits(opp_cells[0], hard_blocked) == 0:
@@ -594,24 +624,12 @@ def evaluate_pair(
         + W_EXP_SPACE * exp_space
         + w_vor * vor
         - W_SPLIT_PEN * split_loss
-        + W_MOB * min(ex, 5)
+        + W_MOB * min(ex_eff, 5)
         - W_CENT * CHEB[me][CENTRE_IDX]
     )
 
-    if ex == 1:
+    if ex_eff == 1:
         score -= 3.2
-
-    # Edge and wall-in awareness during open contested play: avoid drifting onto outer rim
-    # where the opponent can seal us from the interior
-    if reach_cnt >= 18:
-        if IS_CORNER[me]:
-            score -= 1.20
-        elif IS_EDGE[me]:
-            score -= W_EDGE
-    if opp_is_exact and (IS_EDGE[me] or IS_CORNER[me]):
-        opp_i = opp_cells[0]
-        if CHEB[me][opp_i] <= 3 and CHEB[opp_i][CENTRE_IDX] < CHEB[me][CENTRE_IDX]:
-            score -= 1.4
 
     # Blind-alley guard: penalize tiny safe pockets that rely on <= 1 unverified exit
     if safe_space < 6 and frontier <= 1:
@@ -753,6 +771,56 @@ def try_breakout_bomb(
     return None
 
 
+def _max_safe_bomb_step(
+    start: int,
+    must_out_from: int,
+    steps_to_end: int,
+    hard_blocked: list[bool],
+    me: int,
+    bomb_idx: int,
+    zset: frozenset[int],
+) -> int:
+    """Return max step s in [-1..steps_to_end] reachable while staying outside zset for all s >= must_out_from."""
+    if must_out_from == 0 and start in zset:
+        return -1
+    if steps_to_end == 0:
+        return 0
+    visited = [False] * SIZE
+    visited[me] = True
+    visited[start] = True
+    nodes = 0
+    node_limit = 500
+
+    def dfs(cur: int, step: int) -> int:
+        nonlocal nodes
+        if step == steps_to_end:
+            return steps_to_end
+        if nodes >= node_limit:
+            return step
+        nodes += 1
+        nxt_step = step + 1
+        best = step
+        # Prefer staying outside zset and farther from bomb first
+        cands = [
+            nb for nb in NBRS_IDX[cur]
+            if not visited[nb] and not hard_blocked[nb] and nb != bomb_idx
+            and not (nxt_step >= must_out_from and nb in zset)
+        ]
+        if len(cands) > 1:
+            cands.sort(key=lambda x: (x in zset, -CHEB[x][bomb_idx]))
+        for nb in cands:
+            visited[nb] = True
+            res = dfs(nb, nxt_step)
+            visited[nb] = False
+            if res > best:
+                best = res
+                if best == steps_to_end:
+                    return best
+        return best
+
+    return dfs(start, 0)
+
+
 def filter_bomb_candidates(
     cands: list[tuple[Direction, int]],
     state: TurnState,
@@ -784,25 +852,25 @@ def filter_bomb_candidates(
 
     t_min = p.pt + 2
     t_max = p.pt + 5
-    if state.t >= t_min:
+    if state.t >= t_max:
         out = [c for c in cands if c[1] not in zset]
         if out:
-            return out, (state.t == t_max)
+            return out, True
         return cands, False
 
-    rem_min = t_min - state.t
-    was_me = hard_blocked[me]
-    hard_blocked[me] = True
-    try:
-        for extra in range(0, 4):
-            ok = [
-                c for c in cands
-                if find_escape_path(c[1], rem_min + extra, hard_blocked, bomb_idx, zset) is not None
-            ]
-            if ok:
-                return ok, False
-    finally:
-        hard_blocked[me] = was_me
+    steps_to_end = t_max - state.t
+    must_out_from = max(0, t_min - state.t)
+    scored_steps: list[tuple[int, tuple[Direction, int]]] = []
+    for c in cands:
+        s = _max_safe_bomb_step(
+            c[1], must_out_from, steps_to_end, hard_blocked, me, bomb_idx, zset
+        )
+        scored_steps.append((s, c))
+    best_step = max(s for s, _ in scored_steps)
+    if best_step >= 0:
+        ok = [c for s, c in scored_steps if s == best_step]
+        if ok:
+            return ok, False
     return cands, False
 
 
@@ -1014,6 +1082,8 @@ def choose(state: TurnState, ms: dict[str, Any]) -> Action:
             static_bl[i] = True
         nxt_opp = expand_belief(set(ms["belief"]), static_bl, 1)
         nxt_opp.discard(me)
+        if state.placed is not None:
+            nxt_opp.discard(rc_to_idx(*state.placed.pos))
         if not nxt_opp:
             nxt_opp = set(ms["belief"]) or {CENTRE_IDX}
         opp_tuple = tuple(nxt_opp)
