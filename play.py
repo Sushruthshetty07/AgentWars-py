@@ -98,6 +98,18 @@ def rc_to_idx(r: int, c: int) -> int:
     return r * N + c
 
 
+def _search_deadline(state: TurnState, started: float) -> float:
+    """Translate either SDK deadline convention to a monotonic stop time."""
+    local_cap = started + 2.15
+    raw = getattr(state, "deadline_ms", 0)
+    if not raw:
+        return local_cap
+    now_wall = time.time()
+    # Unix milliseconds are currently large; smaller values represent remaining ms.
+    remaining = (raw / 1000.0 - now_wall) if raw > 100_000_000_000 else raw / 1000.0
+    return min(local_cap, time.perf_counter() + max(0.0, remaining - 0.15))
+
+
 # Reusable scratch buffers for zero-allocation BFS
 _BFS_STAMP = [0] * SIZE
 _STAMP_ID = 0
@@ -1074,11 +1086,7 @@ def choose(state: TurnState, ms: dict[str, Any]) -> Action:
                 eval_safe[zc] = False
                 eval_credit[zc] = 1.0
 
-    if state.deadline_ms and state.deadline_ms > 0:
-        budget = min(0.9, (state.deadline_ms / 1000.0) * 0.30)
-    else:
-        budget = 0.30
-    hard_stop = t0 + budget
+    hard_stop = _search_deadline(state, t0)
     opp_visible = state.opp is not None
     opp_cells = (rc_to_idx(*state.opp),) if opp_visible else tuple(ms["belief"])
 
@@ -1121,6 +1129,11 @@ def choose(state: TurnState, ms: dict[str, Any]) -> Action:
             ms["my_cd"] = brk_cd
             ms["intended_move"] = me
             return place_bomb(brk_cd)
+
+    # Forced turns need no positional search once tactical bomb choices are checked.
+    if len(pool) == 1:
+        ms["intended_move"] = pool[0][1]
+        return move(pool[0][0])
 
     scored: list[tuple[Direction, int, float]] = []
 
@@ -1191,6 +1204,14 @@ def choose(state: TurnState, ms: dict[str, Any]) -> Action:
 
                     m2_list = [nb for nb in NBRS_IDX[next_me] if not eval_hard[nb] and nb != next_opp]
                     o2_list = [nb for nb in NBRS_IDX[next_opp] if not eval_hard[nb] and nb != next_me] or [next_opp]
+                    # Rank all simultaneous continuations before pruning; the first
+                    # three geometric neighbors are not a meaningful sample.
+                    m2_list.sort(key=lambda x: evaluate_pair(
+                        x, (next_opp,), eval_hard, eval_safe, eval_credit,
+                        opp_is_exact=True, detailed=False), reverse=True)
+                    o2_list.sort(key=lambda x: evaluate_pair(
+                        next_me, (x,), eval_hard, eval_safe, eval_credit,
+                        opp_is_exact=True, detailed=False))
                     if not m2_list:
                         p2_worst.append(-500.0)
                     else:
